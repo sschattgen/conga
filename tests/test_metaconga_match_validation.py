@@ -1,6 +1,6 @@
 """Integration tests for the early cross-flag validation block added to
 `scripts/run_conga.py` by the metaconga-match-integration feature
-(design Component 6, Requirements 5, 6, 7).
+(design Component 6, Requirements 6, 7).
 
 `scripts/run_conga.py` builds its parser and runs its validation logic
 at module level, so each case is exercised as a subprocess, matching the
@@ -32,15 +32,20 @@ def _run_script(args, cwd=None, timeout=120):
                            cwd=cwd or str(REPO_ROOT), timeout=timeout)
 
 
-class TestMutualExclusionWithBatchIntegration:
-    """Requirement 5.4-5.6, design Component 6 check (a): setting
-    --match_metaconga_aaclusters together with --batch_key or
-    --batch_integration_method is a hard sys.exit, naming the AACluster
-    flag as a Fixed_HVG_Pathway trigger even though --force_variable_genes
-    was never typed by the user.
+class TestNoMutualExclusionWithBatchIntegration:
+    """--match_metaconga_aaclusters does not imply the Fixed_HVG_Pathway,
+    so combining it with the Full_Integration_Pathway (--batch_key +
+    --batch_integration_method) must NOT be rejected.
+
+    Both DEG paths inside find_aacluster_matches read adata.raw --
+    get_cdr3aa_bias_deg_scores indexes adata.raw.X directly, and
+    _find_degs_for_subset calls sc.tl.rank_genes_groups, which defaults
+    to use_raw=True when adata.raw is present -- and adata.raw keeps the
+    full gene set regardless of which HVG/batch pathway produced
+    X_pca_gex and clusters_gex.
     """
 
-    def test_aaclusters_with_batch_key_and_method_exits(self, tmp_path):
+    def test_aaclusters_with_batch_integration_is_allowed(self, tmp_path):
         result = _run_script([
             '--match_metaconga_aaclusters', 'cd4',
             '--subset_to_CD4_cells',
@@ -49,21 +54,27 @@ class TestMutualExclusionWithBatchIntegration:
             '--batch_integration_method', 'harmony',
             '--outfile_prefix', str(tmp_path / 'tmp_cli_test'),
         ])
-        assert result.returncode != 0
-        assert 'mutually exclusive' in result.stdout + result.stderr
-        assert '--match_metaconga_aaclusters' in result.stdout + result.stderr
+        combined = result.stdout + result.stderr
+        assert 'mutually exclusive' not in combined
 
-    def test_aaclusters_without_batch_flags_does_not_hit_this_check(self, tmp_path):
-        """Negative control: without batch flags, this specific check
-        must not fire (other, later checks/failures are fine)."""
+    def test_explicit_force_variable_genes_still_mutually_exclusive(self, tmp_path):
+        """Negative control: the pre-existing --force_variable_genes vs.
+        batch-integration mutual exclusion is untouched -- only its
+        metaconga-specific extension was removed."""
+        genes_file = tmp_path / 'my_genes.txt'
+        genes_file.write_text('GENE1\nGENE2\n')
+
         result = _run_script([
             '--match_metaconga_aaclusters', 'cd4',
             '--subset_to_CD4_cells',
             '--organism', 'human',
+            '--force_variable_genes', str(genes_file),
+            '--batch_key', 'batch',
+            '--batch_integration_method', 'harmony',
             '--outfile_prefix', str(tmp_path / 'tmp_cli_test'),
         ])
-        combined = result.stdout + result.stderr
-        assert 'Full_Integration_Pathway' not in combined or 'mutually exclusive' not in combined
+        assert result.returncode != 0
+        assert 'mutually exclusive' in result.stdout + result.stderr
 
 
 class TestCdSubsetPairingRule:
@@ -191,15 +202,20 @@ class TestMetacongaOrganismGate:
         assert '--match_metaconga_clumps requires --organism human' not in combined
 
 
-class TestAutoInjectionBehavior:
-    """Requirement 5.1-5.3: when the AACluster_Flag is set and
-    --force_variable_genes was not supplied, args.force_variable_genes is
-    auto-set to the Bundled_AACluster_HVG_File and a WARNING is printed;
-    a user-supplied --force_variable_genes value is left untouched and no
-    warning is printed.
+class TestNoForceVariableGenesAutoInjection:
+    """--match_metaconga_aaclusters must not inject
+    --force_variable_genes on the user's behalf.
+
+    The bundled gene list (hsgenes_1000_plus_cdr3aa_bias_top30_degs.tsv)
+    only constrains the GEX embedding/clustering basis, not the DEG
+    tests that drive aacluster matching, so it is left to the user to
+    pass explicitly. These are subprocess tests with no GEX/clones data,
+    so stdout is the only observable; the bundled filename is the useful
+    signal, since its one and only print site was the removed injection
+    warning.
     """
 
-    def test_auto_injection_warning_printed_when_not_supplied(self, tmp_path):
+    def test_no_injection_message_or_bundled_filename_printed(self, tmp_path):
         result = _run_script([
             '--match_metaconga_aaclusters', 'cd4',
             '--subset_to_CD4_cells',
@@ -207,15 +223,12 @@ class TestAutoInjectionBehavior:
             '--outfile_prefix', str(tmp_path / 'tmp_cli_test'),
         ])
         combined = result.stdout + result.stderr
-        assert 'WARNING' in combined
-        assert '--match_metaconga_aaclusters' in combined
-        assert 'force_variable_genes' in combined
-        assert 'hsgenes_1000_plus_cdr3aa_bias_top30_degs.tsv' in combined
+        assert 'adding --force_variable_genes' not in combined
+        assert 'hsgenes_1000_plus_cdr3aa_bias_top30_degs.tsv' not in combined
 
-    def test_user_supplied_force_variable_genes_left_untouched(self, tmp_path):
-        """When the user supplies --force_variable_genes explicitly, the
-        auto-injection warning must not be printed and the user's value
-        must not be overridden."""
+    def test_user_supplied_force_variable_genes_not_overridden(self, tmp_path):
+        """A user-supplied --force_variable_genes value is still honored
+        and never replaced by the bundled file."""
         custom_file = tmp_path / 'my_custom_genes.txt'
         custom_file.write_text('GENE1\nGENE2\n')
 
@@ -227,11 +240,10 @@ class TestAutoInjectionBehavior:
             '--outfile_prefix', str(tmp_path / 'tmp_cli_test'),
         ])
         combined = result.stdout + result.stderr
-        assert 'WARNING: --match_metaconga_aaclusters' not in combined
-        # the bundled file name should not appear as an injected value
         assert 'adding --force_variable_genes' not in combined
+        assert 'hsgenes_1000_plus_cdr3aa_bias_top30_degs.tsv' not in combined
 
-    def test_no_auto_injection_when_aaclusters_flag_unset(self, tmp_path):
+    def test_nothing_printed_when_aaclusters_flag_unset(self, tmp_path):
         result = _run_script([
             '--organism', 'human',
             '--outfile_prefix', str(tmp_path / 'tmp_cli_test'),

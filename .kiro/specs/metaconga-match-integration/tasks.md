@@ -76,27 +76,31 @@ Clump_Pipeline — that is out of scope for this spec per Requirement 10.2.
      error.
 
 6. **Task 5: Add the early cross-flag validation block**
-   - Objective: Implement checks (a)-(d) from design.md Component 6, in the exact
-     order specified, inserted into the existing gap after the
+   - Objective: Implement the AACluster_Flag lowercasing plus checks (a) and (b) from
+     design.md Component 6, inserted into the existing gap after the
      `--force_variable_genes`/batch mutual-exclusion check.
-   - Guidance: This depends on Task 4 (the flags must exist to be validated). Order
-     matters: (a) extended mutual-exclusion, (b) CD_Subset_Pairing_Rule, (c)
-     Metaconga_Organism_Gate, (d) Auto_Injection_Behavior — in that sequence, so (d)
-     never runs when (a)-(c) would have exited first.
+   - Guidance: This depends on Task 4 (the flags must exist to be validated). Both
+     checks — (a) CD_Subset_Pairing_Rule, (b) Metaconga_Organism_Gate — are pure
+     validation and terminal `sys.exit` calls, so their relative order is free. The
+     one sequencing constraint: the lowercasing must run before (a), which compares
+     against the lowercase literals `'cd4'`/`'cd8'`. *Revised after implementation:*
+     this task originally also specified an extended mutual-exclusion check and the
+     Auto_Injection_Behavior, both since removed — see the revised Requirement 5.
+     Leave the pre-existing `--force_variable_genes`/batch check untouched.
    - Test: Add tests for each `sys.exit` path:
-     - mutual-exclusion fires when `--match_metaconga_aaclusters` + `--batch_key`/
-       `--batch_integration_method` (Requirement 9.6)
      - CD_Subset_Pairing_Rule fires for `cd4` without `--subset_to_CD4_cells` and for
        `cd8` without `--subset_to_CD8_cells` (Requirement 9.5)
      - Metaconga_Organism_Gate fires for either flag with `--organism` != `human`
        (Requirement 9.4)
-     - Auto_Injection_Behavior sets `args.force_variable_genes` to the bundled file
-       when not user-supplied, and leaves a user-supplied value untouched
-       (Requirement 9.7)
+     - `--match_metaconga_aaclusters` + `--batch_key`/`--batch_integration_method` is
+       allowed, while adding an explicit `--force_variable_genes` to that same
+       invocation still fires the pre-existing mutual exclusion (Requirement 9.6)
+     - no `--force_variable_genes` injection message or bundled-file path is printed,
+       whether or not the user supplied their own value (Requirement 9.7)
    - Demo: Running `run_conga.py --match_metaconga_aaclusters cd4 --organism mouse ...`
      exits immediately with a clear organism error; running it with
-     `--subset_to_CD4_cells` and no `--force_variable_genes` prints the
-     `WARNING: ... adding --force_variable_genes ...` message and proceeds.
+     `--subset_to_CD4_cells --organism human` proceeds with normal automatic HVG
+     selection and prints nothing about `--force_variable_genes`.
 
 7. **Checkpoint: Run full test suite**
    - Objective: Confirm CLI parsing and validation logic is correct and fully covered

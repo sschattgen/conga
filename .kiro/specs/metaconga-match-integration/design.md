@@ -9,6 +9,8 @@ This is a port, not a reimplementation. Every non-CLI dependency the module call
 Two behaviors are deliberately tightened relative to the Source_Branch's own `run_conga.py`:
 
 1. The Source_Branch only prints a 50-times-repeated `WARNING!!!` banner when `--match_metaconga_aaclusters` is used without the matching `--subset_to_CD4_cells`/`--subset_to_CD8_cells` flag, but does not block execution. This feature replaces that with a hard, fail-fast `sys.exit` (the CD_Subset_Pairing_Rule).
+
+A third divergence was added after implementation, in the opposite direction — a loosening rather than a tightening. The Source_Branch's `--match_metaconga_aaclusters` silently sets `--force_variable_genes` to a bundled gene list, which was ported initially and then removed: the DEG tests that drive aacluster matching read `adata.raw`, which keeps the full gene set regardless of HVG selection, so the flag never needed to constrain HVGs, and the mutual exclusion with batch integration that followed from it was equally unfounded. See the revised Requirement 5 and Component 6.
 2. The Source_Branch's existing, unrelated `--match_to_tcr_database` organism gate is a silent conditional skip evaluated against `adata.uns['organism']` deep in the execution flow, after `adata` is already constructed (confirmed at `scripts/run_conga.py` lines 1166-1168: `if (args.match_to_tcr_database and (args.tcr_database_tsvfile or adata.uns['organism'] == 'human')):`). This feature's two new flags instead use an explicit, fail-fast `sys.exit` in the early argument-validation block, checking `args.organism` directly, before `adata` exists. This is a confirmed, deliberate divergence from the `--match_to_tcr_database` precedent — not an inconsistency to reconcile toward matching it.
 
 While tracing the integration points this session, one placement decision surfaced that the requirements document's wording could be read either way on: whether `conga/__init__.py` should gain a plain `from . import metaconga_match` line. Section "Resolved Decisions" below documents why the answer is yes, consistent with every other analysis submodule already imported there.
@@ -35,7 +37,7 @@ graph TD
 
     subgraph CLI["scripts/run_conga.py"]
         ARGS["argparse: --match_metaconga_aaclusters<br/>--match_metaconga_clumps<br/>(placed after --tcr_clumping)"]
-        VALID["Early cross-flag validation block<br/>(single gap after existing force_variable_genes/<br/>batch mutual-exclusion check)"]
+        VALID["Early cross-flag validation block<br/>(CD_Subset_Pairing_Rule + Metaconga_Organism_Gate,<br/>after existing force_variable_genes/batch check)"]
         DISPATCH["Analysis_Dispatch_Section<br/>(placed after --tcr_clumping block)"]
     end
 
@@ -77,11 +79,9 @@ sequenceDiagram
     U->>P: --match_metaconga_aaclusters cd4 --subset_to_CD4_cells --organism human ...
     P->>P: choices check (cd4/cd8/CD4/CD8/None)
     P-->>V: args (match_metaconga_aaclusters lowercased already by choices+explicit .lower())
-    V->>V: (a) force_variable_genes/batch mutual-exclusion<br/>(extended to also fire for AACluster_Flag)
-    V->>V: (b) CD_Subset_Pairing_Rule: cd4 requires subset_to_CD4_cells -- satisfied
-    V->>V: (c) Metaconga_Organism_Gate: organism == 'human' -- satisfied
-    V->>V: (d) Auto_Injection_Behavior: force_variable_genes not supplied -> inject Bundled_AACluster_HVG_File + WARNING print
-    V->>M: proceed
+    V->>V: (a) CD_Subset_Pairing_Rule: cd4 requires subset_to_CD4_cells -- satisfied
+    V->>V: (b) Metaconga_Organism_Gate: organism == 'human' -- satisfied
+    V->>M: proceed (force_variable_genes untouched; normal automatic HVG selection)
     M->>M: construct adata, preprocess, run requested analysis modes
     M->>MC: find_aacluster_matches(adata, 'cd4')
     MC-->>M: matches (Matchinfo namedtuple)
@@ -144,7 +144,7 @@ run105_cd4_deg_results.tsv
 run106_cd8_deg_results.tsv
 ```
 
-No renaming, reformatting, or content modification. `hsgenes_1000_plus_cdr3aa_bias_top30_degs.tsv` is singled out among these 11 as the Bundled_AACluster_HVG_File — it is the one file this feature's CLI layer (Component 4) also reads directly, independent of the Metaconga_Module's own loading.
+No renaming, reformatting, or content modification. `hsgenes_1000_plus_cdr3aa_bias_top30_degs.tsv` is singled out among these 11 as the Bundled_AACluster_HVG_File. *Revised after implementation:* it was originally the one file this feature's CLI layer auto-injected as `--force_variable_genes`; that injection is gone, so no code path references it. It stays bundled and is named in the AACluster_Flag's help text as an optional, user-supplied `--force_variable_genes` value (Requirements 5.6, 5.7).
 
 ### Component 3: Port the 5 Metaconga_Tags into `conga/tags.py`
 
@@ -298,7 +298,9 @@ Neither flag is added to the `all_modes` list (lines 446-455), consistent with R
 
 ### Component 6: Early cross-flag validation block
 
-This is the single highest-risk integration point: four checks must run in one gap, in a specific order, because each one can short-circuit the next. Current `scripts/run_conga.py`, lines 356-361 (verified this session):
+**Revised after implementation.** This component originally specified four checks in one gap, in a fixed order, because the last one mutated `args`: (a) a mutual-exclusion extension, (b) the CD_Subset_Pairing_Rule, (c) the Metaconga_Organism_Gate, and (d) the Auto_Injection_Behavior. Checks (a) and (d) were both removed once code inspection established that the AACluster_Flag does not need `--force_variable_genes` at all — the DEG tests driving the matching read `adata.raw`, which keeps the full gene set regardless of HVG selection (see the revised Requirement 5 for the full chain of reasoning). What remains is two independent, non-mutating validation checks, so the ordering constraint that made this "the single highest-risk integration point" no longer applies.
+
+Current `scripts/run_conga.py`, lines 388-392:
 
 ```python
 if args.force_variable_genes and (args.batch_key or args.batch_integration_method):
@@ -310,7 +312,7 @@ if args.force_variable_genes and (args.batch_key or args.batch_integration_metho
 encoding_flags_set = [
 ```
 
-becomes (the existing check at lines 356-359 is extended in place; the three new checks are inserted into the gap at line 360, before the `# Flag conflict detection` comment):
+becomes (the existing check is left exactly as-is; the two new checks plus the lowercasing are inserted into the gap before the `# Flag conflict detection` comment):
 
 ```python
 if args.force_variable_genes and (args.batch_key or args.batch_integration_method):
@@ -318,30 +320,27 @@ if args.force_variable_genes and (args.batch_key or args.batch_integration_metho
               ' --batch_key/--batch_integration_method (Full_Integration_Pathway)'
               ' are mutually exclusive')
 
-# Metaconga validation (Requirements 5, 6, 7). Order matters: the
-# mutual-exclusion extension (a) must run before Auto_Injection_Behavior
-# (d) ever has a chance to inject --force_variable_genes, so a user who
-# would otherwise rely on auto-injection AND who also requested batch
-# integration gets one clear mutual-exclusion error instead of a
-# confusing silent auto-injection followed by a later, unrelated error.
+# Metaconga validation (Requirements 6, 7). Both checks below are pure
+# validation -- they read args and never mutate it -- so their relative
+# order does not matter.
+#
+# --match_metaconga_aaclusters deliberately does NOT imply
+# --force_variable_genes and is NOT mutually exclusive with
+# --batch_key/--batch_integration_method. Both DEG paths inside
+# find_aacluster_matches read adata.raw, not the HVG-narrowed adata.X:
+# get_cdr3aa_bias_deg_scores indexes adata.raw.X/adata.raw.var_names
+# directly, and _find_degs_for_subset calls sc.tl.rank_genes_groups,
+# which defaults to use_raw=True whenever adata.raw is present. Slicing
+# adata along var does not slice adata.raw, so adata.raw keeps the full
+# gene set no matter which HVG mask was applied. The HVG choice therefore
+# only affects the GEX embedding/clustering basis (X_pca_gex,
+# clusters_gex) feeding the MAIT-cluster drop heuristic and the
+# GEX-neighbor averaging of TCR bias scores -- not which genes the DEG
+# tests can see.
 if args.match_metaconga_aaclusters is not None:
     args.match_metaconga_aaclusters = args.match_metaconga_aaclusters.lower()
 
-# (a) Fixed_HVG_Pathway / Full_Integration_Pathway mutual exclusion,
-# extended to also fire when --match_metaconga_aaclusters is set, since
-# that flag implies the Fixed_HVG_Pathway via Auto_Injection_Behavior
-# even when the user never typed --force_variable_genes themselves.
-if args.match_metaconga_aaclusters is not None and \
-   (args.batch_key or args.batch_integration_method):
-    sys.exit('ERROR: --match_metaconga_aaclusters (Fixed_HVG_Pathway, via'
-              ' auto-injected --force_variable_genes) and'
-              ' --batch_key/--batch_integration_method (Full_Integration_Pathway)'
-              ' are mutually exclusive;'
-              f' got --match_metaconga_aaclusters={args.match_metaconga_aaclusters!r}'
-              f' --batch_key={args.batch_key!r}'
-              f' --batch_integration_method={args.batch_integration_method!r}')
-
-# (b) CD_Subset_Pairing_Rule (Requirement 6): hard-fail instead of
+# (a) CD_Subset_Pairing_Rule (Requirement 6): hard-fail instead of
 # Source_Branch's non-blocking warning banner.
 if args.match_metaconga_aaclusters == 'cd4' and not args.subset_to_CD4_cells:
     sys.exit('ERROR: --match_metaconga_aaclusters cd4 requires'
@@ -355,7 +354,7 @@ if args.match_metaconga_aaclusters == 'cd8' and not args.subset_to_CD8_cells:
               f' --match_metaconga_aaclusters={args.match_metaconga_aaclusters!r}'
               f' --subset_to_CD8_cells={args.subset_to_CD8_cells!r}')
 
-# (c) Metaconga_Organism_Gate (Requirement 7): fail-fast against
+# (b) Metaconga_Organism_Gate (Requirement 7): fail-fast against
 # args.organism directly, before adata is constructed -- deliberately
 # not following the --match_to_tcr_database precedent of a silent
 # conditional skip evaluated later against adata.uns['organism'].
@@ -369,22 +368,13 @@ if args.match_metaconga_clumps and args.organism != 'human':
               f' got --match_metaconga_clumps={args.match_metaconga_clumps!r}'
               f' --organism={args.organism!r}')
 
-# (d) Auto_Injection_Behavior (Requirement 5): only reached once (a)-(c)
-# have confirmed no conflicting flags, organism, or subset-pairing issues
-# exist, so this can never silently proceed into a state one of the
-# checks above would otherwise have blocked.
-if args.match_metaconga_aaclusters is not None and not args.force_variable_genes:
-    variable_genes_file = (
-        util.path_to_data / 'metaconga' / 'hsgenes_1000_plus_cdr3aa_bias_top30_degs.tsv')
-    args.force_variable_genes = str(variable_genes_file)
-    print('WARNING: --match_metaconga_aaclusters',
-          'adding --force_variable_genes', variable_genes_file)
-
 # Flag conflict detection
 encoding_flags_set = [
 ```
 
-Checks (b) and (c) are independent of each other (both read `args.match_metaconga_aaclusters`/`args.match_metaconga_clumps` and either `args.subset_to_CD4_cells`/`args.subset_to_CD8_cells` or `args.organism`), so their relative order between themselves does not matter; what matters is that both run strictly before (d), and that (a) runs before (d) for the reason stated in the inline comment above.
+Checks (a) and (b) are independent of each other (both read `args.match_metaconga_aaclusters`/`args.match_metaconga_clumps` and either `args.subset_to_CD4_cells`/`args.subset_to_CD8_cells` or `args.organism`), both are terminal `sys.exit` calls so only one can fire per invocation, and neither mutates `args`. Their order is therefore free; it simply matches the order the requirements document introduces them in (Requirements 6, 7). The only sequencing that still matters is that the AACluster_Flag lowercasing runs before check (a), which compares against the lowercase literals `'cd4'`/`'cd8'`.
+
+The AACluster_Flag is compatible with `--batch_key`/`--batch_integration_method`: in that pathway `batch_integration()` calls `filter_normalize_and_hvg(..., hvg_batch_key=batch_key)` itself, which still sets `adata.raw` before normalization and still calls `normalize_and_log_the_raw_matrix()` at the end, so the DEG inputs the AACluster_Pipeline reads are populated identically to the non-batch pathway. Only `X_pca_gex` differs (Harmony/scVI-corrected rather than plain PCA), which affects the GEX neighbor graph and clustering the pipeline uses for the MAIT drop heuristic and TCR-score averaging — not the DEG tests.
 
 ### Component 7: Analysis dispatch
 
@@ -473,15 +463,16 @@ This feature does not change the shape of `Matchinfo` — it is an existing type
 
 | Site | Trigger | Mechanism | Message content |
 |---|---|---|---|
-| Early validation block, check (a) | `--match_metaconga_aaclusters` set together with `--batch_key` or `--batch_integration_method` | `sys.exit` | Names `--match_metaconga_aaclusters`, both batch flags' values via `!r`, and both Pathway names |
-| Early validation block, check (b) | `--match_metaconga_aaclusters cd4` without `--subset_to_CD4_cells`, or `cd8` without `--subset_to_CD8_cells` | `sys.exit` | Names both the AACluster_Flag value and the missing subset flag, via `!r` |
-| Early validation block, check (c) | `--match_metaconga_aaclusters` or `--match_metaconga_clumps` set together with `--organism` other than `'human'` | `sys.exit` | Names the triggering flag and the `--organism` value, via `!r` |
+| Early validation block, check (a) | `--match_metaconga_aaclusters cd4` without `--subset_to_CD4_cells`, or `cd8` without `--subset_to_CD8_cells` | `sys.exit` | Names both the AACluster_Flag value and the missing subset flag, via `!r` |
+| Early validation block, check (b) | `--match_metaconga_aaclusters` or `--match_metaconga_clumps` set together with `--organism` other than `'human'` | `sys.exit` | Names the triggering flag and the `--organism` value, via `!r` |
 | `argparse` itself | `--match_metaconga_aaclusters` given a value outside `['cd4','cd8','CD4','CD8',None]` | `argparse`'s standard `choices` rejection (`SystemExit` with usage message) | Standard argparse-generated message; not a custom `sys.exit` call |
 | `import conga.metaconga_match` | Any of the 11 Metaconga_Data_Files missing from `conga/data/metaconga/` | Whatever exception the module's own module-level file-loading code raises (e.g. `FileNotFoundError` from `pd.read_csv`) | Not a new error path this feature introduces deliberately — a consequence of Component 2 not having been completed correctly; Requirement 9.2's file-presence test exists specifically to catch this before it manifests as an import-time crash |
 
-**Not a new error path.** The pre-existing `--match_to_tcr_database` organism conditional (`if (args.match_to_tcr_database and (args.tcr_database_tsvfile or adata.uns['organism'] == 'human')):`) is explicitly untouched by this feature (Requirement 7.5). It is listed here only to contrast it with check (c) above: this feature's two new organism gates are fail-fast exceptions raised before `adata` exists, not silent conditional skips evaluated after.
+**Not a new error path.** The pre-existing `--match_to_tcr_database` organism conditional (`if (args.match_to_tcr_database and (args.tcr_database_tsvfile or adata.uns['organism'] == 'human')):`) is explicitly untouched by this feature (Requirement 7.5). It is listed here only to contrast it with check (b) above: this feature's two new organism gates are fail-fast exceptions raised before `adata` exists, not silent conditional skips evaluated after.
 
-**Ordering guarantee.** Checks (a)-(c) are pure validation — they read `args` only and never mutate it — so their relative failure does not depend on execution order among themselves. Only (d) (Auto_Injection_Behavior) mutates `args.force_variable_genes`, and it is placed last specifically so that it never runs when any of (a)-(c) would exit first; this guarantees a user who hits the mutual-exclusion error in (a) never sees a confusing `WARNING: ... adding --force_variable_genes ...` print immediately before the error, since (a) exits before (d) is ever reached.
+**No longer an error path.** Setting the AACluster_Flag together with `--batch_key`/`--batch_integration_method` was originally a `sys.exit` here (the removed check (a)). It is now a supported combination; see the revised Requirement 5 and Component 6. The pre-existing `--force_variable_genes`-vs-batch mutual exclusion, and `preprocess.batch_integration()`'s own `ValueError` guard on `adata.uns['force_variable_genes']`, both remain in force.
+
+**Ordering guarantee.** Both remaining checks are pure validation — they read `args` only and never mutate it — so neither their relative order nor their failure behavior depends on execution order. No check in this block mutates `args`, which is what the original four-check ordering constraint existed to manage.
 
 ## Testing Strategy
 
@@ -497,10 +488,11 @@ All tests run via `mamba run -n conga-dev pytest tests/ -v`, per this project's 
 **Validation `sys.exit` paths.**
 - A test invoking the CLI (or the extracted validation logic, if isolable from full script execution) with `--match_metaconga_aaclusters cd4 --organism mouse` and separately `--match_metaconga_clumps --organism mouse`, asserting `sys.exit`/`SystemExit` fires in both cases (Metaconga_Organism_Gate, Requirement 9.4).
 - A test with `--match_metaconga_aaclusters cd4` and no `--subset_to_CD4_cells`, and separately `--match_metaconga_aaclusters cd8` and no `--subset_to_CD8_cells`, asserting `sys.exit` fires in both (CD_Subset_Pairing_Rule, Requirement 9.5).
-- A test with `--match_metaconga_aaclusters cd4 --subset_to_CD4_cells --batch_key some_col --batch_integration_method harmony`, asserting `sys.exit` fires (mutual-exclusion extension, Requirement 9.6).
+**Batch-integration compatibility.**
+- A test with `--match_metaconga_aaclusters cd4 --subset_to_CD4_cells --batch_key some_col --batch_integration_method harmony`, asserting no mutual-exclusion error is produced; plus a companion test adding an explicit `--force_variable_genes` to the same invocation and asserting the pre-existing mutual exclusion still fires, pinning the boundary of what was removed (Requirement 9.6).
 
-**Auto-injection behavior.**
-- A test with `--match_metaconga_aaclusters cd4 --subset_to_CD4_cells` and no `--force_variable_genes`, asserting `args.force_variable_genes` ends up equal to `str(util.path_to_data / 'metaconga' / 'hsgenes_1000_plus_cdr3aa_bias_top30_degs.tsv')` after the early validation block runs; a companion test supplying `--force_variable_genes /some/other/path.tsv` explicitly and asserting that value survives unmodified (Requirement 9.7).
+**No HVG auto-injection.**
+- A test with `--match_metaconga_aaclusters cd4 --subset_to_CD4_cells` and no `--force_variable_genes`, asserting neither an injection message nor the Bundled_AACluster_HVG_File's name appears in the process output; a companion test supplying `--force_variable_genes /some/other/path.tsv` explicitly and asserting the same (Requirement 9.7). These are subprocess tests with no GEX/clones data, so stdout is the only observable; the bundled filename is the useful signal, since its one and only print site was the removed injection warning.
 
 **End-to-end pipeline invocation.** Both tests build a Representative_Human_Fixture — a minimal synthetic `AnnData` with `adata.uns['organism'] = 'human'`, `adata.obsm['X_pca_gex']` (and `adata.obsm['X_gex_2d']` for the plotting call), `adata.obs['clusters_gex']`, `adata.obs['clone_sizes']`, and paired TCR identity columns (`va`/`ja`/`cdr3a`/`vb`/`jb`/`cdr3b`) with enough rows and distinct clonotypes for `calc_nbrs` and the exact-TCRdist search to run without a degenerate (e.g. zero-neighbor) edge case.
 - `conga.metaconga_match.find_aacluster_matches(adata, 'cd4')` followed by `conga.metaconga_match.plot_aacluster_matches(adata, matches, outfile_prefix)` against this fixture, asserting both complete without raising (Requirement 9.8). Not required to assert on `Matchinfo` statistical content.
@@ -524,17 +516,17 @@ For all invocations where `args.match_metaconga_aaclusters == 'cd4'`, `args.subs
 
 **Validates: Requirements 6.1, 6.2, 6.3, 6.4, 6.5**
 
-### Property 3: Auto-injection never fires after a disqualifying condition
+### Property 3: The AACluster_Flag never alters HVG selection
 
-For all invocations where `args.match_metaconga_aaclusters is not None`, if the process reaches the Auto_Injection_Behavior check, then neither the mutual-exclusion condition (batch flags set) nor the CD_Subset_Pairing_Rule violation nor the Metaconga_Organism_Gate violation holds. Equivalently: `args.force_variable_genes` is never set by Auto_Injection_Behavior in the same process execution that also raises one of checks (a)-(c)'s `sys.exit`.
+For all invocations, `args.force_variable_genes` after the early validation block equals exactly what the user supplied on the command line — the user's value if they passed one, otherwise `None` — regardless of whether `args.match_metaconga_aaclusters` is set. The AACluster_Flag contributes nothing to the Fixed_HVG_Pathway, so no invocation is rejected for combining it with the Full_Integration_Pathway.
 
-**Validates: Requirements 5.4, 5.5, 5.6**
+**Validates: Requirements 5.1, 5.2, 5.3, 5.4**
 
-### Property 4: User-supplied force_variable_genes is never overwritten
+### Property 4: The pre-existing HVG/batch mutual exclusion is unchanged
 
-For all invocations where `args.match_metaconga_aaclusters is not None` and the user supplied `--force_variable_genes` with a non-empty value, `args.force_variable_genes` after the early validation block equals exactly the user-supplied value, and no `WARNING: --match_metaconga_aaclusters ... adding --force_variable_genes ...` message is printed.
+For all invocations where the user supplied `--force_variable_genes` together with `--batch_key` or `--batch_integration_method`, the process exits via `sys.exit` with the mutual-exclusion message, whether or not `args.match_metaconga_aaclusters` is also set. Independently, `preprocess.batch_integration()` raises `ValueError` if `adata.uns['force_variable_genes']` is already set when it is called directly, bypassing the CLI.
 
-**Validates: Requirement 5.3**
+**Validates: Requirement 5.5**
 
 ### Property 5: Dispatch is independent per flag
 
@@ -546,7 +538,9 @@ For all invocations where both `args.match_metaconga_aaclusters is not None` and
 
 1. **`conga/__init__.py` gains `from . import metaconga_match`, consistent with every other analysis submodule already imported there (`tcr_clumping`, `correlations`, `plotting`, `devel`).** Requirement 1.5's wording — "SHALL NOT add `conga.metaconga_match` to any automatic import bundle... beyond what is needed for `scripts/run_conga.py` to call it directly" — is satisfied by this plain import precisely because it *is* what's needed for `scripts/run_conga.py` to call it directly. `run_conga.py` only ever does a bare `import conga` at its own top and then calls `conga.tcr_clumping.foo()`, `conga.plotting.make_tcr_clumping_plots()`, etc. — confirmed this session, there is no lazy-import, `__getattr__`, or dynamic-discovery mechanism anywhere in this codebase that would let `conga.metaconga_match.find_aacluster_matches(...)` resolve without `conga/__init__.py` first importing the submodule. Withholding the import would make Component 7's dispatch blocks raise `AttributeError` at the first invocation of either new flag, which cannot be what Requirement 1.5 intends given Requirement 8 unconditionally requires that dispatch to work. The "not an automatic import bundle" concern is satisfied at the correct layer instead: the module is opt-in at the *CLI-flag* level (Component 5-7's `sys.exit`-gated, flag-conditional dispatch), not opt-in at the *Python-import* level — nothing runs, loads data, or has any side effect merely because `conga/__init__.py` imported the module, since Python module import does not itself invoke `find_aacluster_matches` or `find_clump_matches`. (The module's own top-level data-loading code *does* run at import time, as noted in Component 1 — but that is true regardless of whether `__init__.py` imports it or `run_conga.py` imports it directly; the cost exists either way, and centralizing it in `__init__.py` is the only option consistent with how every other submodule in this file is already treated.)
 
-2. **All new validation logic lives in one contiguous insertion at the existing line-360 gap in `scripts/run_conga.py`, in a fixed four-part order: (a) mutual-exclusion extension, (b) CD_Subset_Pairing_Rule, (c) Metaconga_Organism_Gate, (d) Auto_Injection_Behavior.** This order is not arbitrary: (d) is the only check that mutates `args`, so it must run last, after every check capable of disqualifying the auto-injection has had a chance to exit first (Property 3). (a) is placed before (b) and (c) specifically so that a user who supplied conflicting batch flags gets the mutual-exclusion message rather than, e.g., a CD-subset-pairing message that doesn't address their actual mistake — though in practice (b) and (c) could run before (a) without changing final behavior, since all three are terminal `sys.exit` calls and only one can fire per invocation; the chosen order simply matches the order the requirements document introduces the checks in (Requirements 5, 6, 7).
+2. **All new validation logic lives in one contiguous insertion after the existing `--force_variable_genes`/batch mutual-exclusion check in `scripts/run_conga.py`: the AACluster_Flag lowercasing, then (a) CD_Subset_Pairing_Rule, then (b) Metaconga_Organism_Gate.** *Revised after implementation.* This originally specified a four-part order whose rationale was that (d) Auto_Injection_Behavior mutated `args` and so had to run last, after every check capable of disqualifying the injection. With (a) the mutual-exclusion extension and (d) the auto-injection both removed (see the revised Requirement 5), nothing in this block mutates `args` except the lowercasing, and the two remaining checks are terminal `sys.exit` calls of which at most one can fire per invocation. Their order is therefore free and simply follows the requirements document (Requirements 6, 7). The one sequencing constraint that survives: the lowercasing must precede the CD_Subset_Pairing_Rule, which compares against the lowercase literals `'cd4'`/`'cd8'`.
+
+7. **The AACluster_Flag does not auto-inject `--force_variable_genes`, and the Bundled_AACluster_HVG_File's discoverability moves into help text instead.** *Added after implementation.* The injection was ported from Source_Branch on the assumption that the bundled gene list was needed for the aacluster matching's DEG tests. It is not: `get_cdr3aa_bias_deg_scores` reads `adata.raw.X` directly, `_find_degs_for_subset` lets `sc.tl.rank_genes_groups` default to `use_raw=True`, and `adata.raw` — set by `filter_normalize_and_hvg` before normalization and before HVG masking — keeps the full gene set because slicing an AnnData along `var` does not slice `.raw`. The file now has no code reference, so it stays bundled (Requirement 5.7) and the AACluster_Flag's `--help` text names it explicitly as an optional `--force_variable_genes` value for reproducing the reference analysis's GEX clustering basis (Requirement 5.6). This keeps the file findable without having the flag silently make a preprocessing decision on the user's behalf — the specific failure mode the original injection introduced, since it also forced an unnecessary conflict with batch integration.
 
 3. **Dispatch blocks are inserted into the existing blank-line gap between the `--tcr_clumping` block and the `--graph_vs_graph_stats` block**, matching the Source_Branch's own ordering (`match_metaconga_aaclusters` dispatch immediately followed by `match_metaconga_clumps` dispatch) and this codebase's existing convention of placing related "matching" analysis-mode blocks adjacent to each other in the dispatch section.
 

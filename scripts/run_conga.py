@@ -101,7 +101,13 @@ parser.add_argument('--match_metaconga_aaclusters',
                     help='Match clonotypes against pretrained CDR3aa-bias-'
                     ' cluster signatures (human only); must be paired with'
                     ' the matching --subset_to_CD4_cells/--subset_to_CD8_cells'
-                    ' flag')
+                    ' flag. Does not constrain the HVG set: the DEG tests'
+                    ' driving the matching read adata.raw, which keeps the'
+                    ' full gene set regardless of HVG selection. To instead'
+                    ' reproduce the reference analysis GEX clustering basis,'
+                    ' pass --force_variable_genes'
+                    ' conga/data/metaconga/hsgenes_1000_plus_cdr3aa_bias_top30_degs.tsv'
+                    ' explicitly')
 parser.add_argument('--match_metaconga_clumps', action='store_true',
                     help='Match TCRs against the curated metaconga TCR'
                     ' clump database (human only)')
@@ -390,30 +396,27 @@ if args.force_variable_genes and (args.batch_key or args.batch_integration_metho
               ' --batch_key/--batch_integration_method (Full_Integration_Pathway)'
               ' are mutually exclusive')
 
-# Metaconga validation (Requirements 5, 6, 7). Order matters: the
-# mutual-exclusion extension (a) must run before Auto_Injection_Behavior
-# (d) ever has a chance to inject --force_variable_genes, so a user who
-# would otherwise rely on auto-injection AND who also requested batch
-# integration gets one clear mutual-exclusion error instead of a
-# confusing silent auto-injection followed by a later, unrelated error.
+# Metaconga validation (Requirements 6, 7). Both checks below are pure
+# validation -- they read args and never mutate it -- so their relative
+# order does not matter.
+#
+# --match_metaconga_aaclusters deliberately does NOT imply
+# --force_variable_genes and is NOT mutually exclusive with
+# --batch_key/--batch_integration_method. Both DEG paths inside
+# find_aacluster_matches read adata.raw, not the HVG-narrowed adata.X:
+# get_cdr3aa_bias_deg_scores indexes adata.raw.X/adata.raw.var_names
+# directly, and _find_degs_for_subset calls sc.tl.rank_genes_groups,
+# which defaults to use_raw=True whenever adata.raw is present. Slicing
+# adata along var does not slice adata.raw, so adata.raw keeps the full
+# gene set no matter which HVG mask was applied. The HVG choice therefore
+# only affects the GEX embedding/clustering basis (X_pca_gex,
+# clusters_gex) feeding the MAIT-cluster drop heuristic and the
+# GEX-neighbor averaging of TCR bias scores -- not which genes the DEG
+# tests can see.
 if args.match_metaconga_aaclusters is not None:
     args.match_metaconga_aaclusters = args.match_metaconga_aaclusters.lower()
 
-# (a) Fixed_HVG_Pathway / Full_Integration_Pathway mutual exclusion,
-# extended to also fire when --match_metaconga_aaclusters is set, since
-# that flag implies the Fixed_HVG_Pathway via Auto_Injection_Behavior
-# even when the user never typed --force_variable_genes themselves.
-if args.match_metaconga_aaclusters is not None and \
-   (args.batch_key or args.batch_integration_method):
-    sys.exit('ERROR: --match_metaconga_aaclusters (Fixed_HVG_Pathway, via'
-              ' auto-injected --force_variable_genes) and'
-              ' --batch_key/--batch_integration_method (Full_Integration_Pathway)'
-              ' are mutually exclusive;'
-              f' got --match_metaconga_aaclusters={args.match_metaconga_aaclusters!r}'
-              f' --batch_key={args.batch_key!r}'
-              f' --batch_integration_method={args.batch_integration_method!r}')
-
-# (b) CD_Subset_Pairing_Rule (Requirement 6): hard-fail instead of
+# (a) CD_Subset_Pairing_Rule (Requirement 6): hard-fail instead of
 # Source_Branch's non-blocking warning banner.
 if args.match_metaconga_aaclusters == 'cd4' and not args.subset_to_CD4_cells:
     sys.exit('ERROR: --match_metaconga_aaclusters cd4 requires'
@@ -427,7 +430,7 @@ if args.match_metaconga_aaclusters == 'cd8' and not args.subset_to_CD8_cells:
               f' --match_metaconga_aaclusters={args.match_metaconga_aaclusters!r}'
               f' --subset_to_CD8_cells={args.subset_to_CD8_cells!r}')
 
-# (c) Metaconga_Organism_Gate (Requirement 7): fail-fast against
+# (b) Metaconga_Organism_Gate (Requirement 7): fail-fast against
 # args.organism directly, before adata is constructed -- deliberately
 # not following the --match_to_tcr_database precedent of a silent
 # conditional skip evaluated later against adata.uns['organism'].
@@ -440,17 +443,6 @@ if args.match_metaconga_clumps and args.organism != 'human':
     sys.exit('ERROR: --match_metaconga_clumps requires --organism human;'
               f' got --match_metaconga_clumps={args.match_metaconga_clumps!r}'
               f' --organism={args.organism!r}')
-
-# (d) Auto_Injection_Behavior (Requirement 5): only reached once (a)-(c)
-# have confirmed no conflicting flags, organism, or subset-pairing issues
-# exist, so this can never silently proceed into a state one of the
-# checks above would otherwise have blocked.
-if args.match_metaconga_aaclusters is not None and not args.force_variable_genes:
-    variable_genes_file = (
-        util.path_to_data / 'metaconga' / 'hsgenes_1000_plus_cdr3aa_bias_top30_degs.tsv')
-    args.force_variable_genes = str(variable_genes_file)
-    print('WARNING: --match_metaconga_aaclusters',
-          'adding --force_variable_genes', variable_genes_file)
 
 # Flag conflict detection
 encoding_flags_set = [
