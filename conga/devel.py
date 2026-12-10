@@ -1347,7 +1347,10 @@ def analyze_proteins(
                 colors = adata.raw.X[:,var_names.index(colortag)].toarray()[:,0]
                 nbr_avg = True
             elif colortag in xy_tags:
-                colors = adata.obs[f'clusters_{colortag}']
+                # to_numpy() is required: under pandas 3 a Series can no
+                # longer be indexed positionally with an integer array, and
+                # `colors` is consumed below as colors[reorder]
+                colors = adata.obs[f'clusters_{colortag}'].to_numpy()
                 cmap = 'tab20'
                 title = f'{colortag} clusters ({np.max(colors)+1})'
                 sort_order = False
@@ -1442,7 +1445,10 @@ def analyze_special_genes(
             colors = np.min(colors, axis=1)
             all_nbr_avg_colors[colortag] = colors # already averaged...
         elif colortag == 'clusters':
-            colors = adata.obs[obs_tag_clusters]
+            # to_numpy() is required: under pandas 3 a Series can no longer
+            # be indexed positionally with an integer array, and `colors`
+            # is consumed below as colors[reorder]
+            colors = adata.obs[obs_tag_clusters].to_numpy()
             cmap = 'tab20'
             title = f'clusters ({np.max(colors)+1})'
             sort_order = False
@@ -2631,10 +2637,14 @@ def create_conga_hits_adata(
     plt.figure(figsize=(ncols*4,nrows*4))
     for ig,gene in enumerate(genes):
         plt.subplot(nrows, ncols, ig+1)
+        # to_numpy() is required on the two adata.obs columns below: numpy
+        # ufuncs preserve the Series type, and under pandas 3 a Series can
+        # no longer be indexed positionally with an integer array, which is
+        # how `colors` is consumed below (colors[reorder])
         if gene == 'conga_scores':
-            colors = np.sqrt(-1*np.log10(adata.obs.conga_scores))
+            colors = np.sqrt(-1*np.log10(adata.obs.conga_scores.to_numpy()))
         elif gene == 'clone_sizes':
-            colors = np.log10(adata.obs.clone_sizes)
+            colors = np.log10(adata.obs.clone_sizes.to_numpy())
         elif gene == 'KIR':
             colors = np.sum(np.vstack(
                 [adata.raw.X[:,adata.raw.var_names.get_loc(g)].toarray()[:,0]
